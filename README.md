@@ -1,62 +1,40 @@
 # poker-equity
 
-Monte Carlo equity calculator for Texas Hold'em, written in Python with no external libraries.
+Works out your equity (chance of winning) in Texas Hold'em using a Monte Carlo simulation. Everything is in `equity.py`.
 
-You give it your hole cards, plus optionally a board and/or your opponents' hands. It deals out the unknown cards at random 5,000 times and tells you how often you win.
-
-```
-$ python equity.py AhKs --vs QdQc --board 2h7cJd
-Ah Ks vs 1 opponent (Qd Qc), board 2h 7c Jd
-equity: 22.92%  (+/- 0.59pp, 5000 trials)
-win 22.9%  tie 0.0%
-```
-
-## Usage
+## Running it
 
 ```
-python equity.py AhKs                          # vs one random hand, preflop
-python equity.py AhKs --vs QdQc                # vs a specific hand
-python equity.py AhKs --vs QdQc --board 2h7cJd # on a flop
-python equity.py 8s8d --opponents 3            # you + 3 others
-python equity.py 8s8d --vs AhKh --opponents 2  # one known hand + one random
-python equity.py AhKs -n 50000                 # more trials
+pip install numpy
+
+python equity.py AhKs              # AK vs 1 random hand
+python equity.py AhKs 2h7cJd       # with a flop
+python equity.py AhKs "" 3         # vs 3 random hands
 ```
 
-Cards are rank + suit: `A K Q J T 9 ... 2` and `c d h s`.
+```
+hand: Ah Ks   board: -   opponents: 1
+equity: 65.53%  +/- 0.67pp
+```
 
 ## How it works
 
-Each trial:
+For each of the 5,000 trials it:
+1. shuffles the cards that are left
+2. deals the rest of the board, plus 2 cards to each opponent
+3. finds everyone's best 5-card hand out of their 7 cards
+4. scores 1 for a win, 0 for a loss, and 1/2 for a two-way split, etc.
 
-1. Shuffle the cards that aren't known yet.
-2. Deal the rest of the board, and two cards to any opponent whose hand we don't know.
-3. Score everyone's best 5-card hand from their 7 cards.
-4. Record hero's share of the pot: 1 for a win, 0 for a loss, 1/k for a k-way split.
+Equity is the average score over all the trials.
 
-Equity is just the average of those shares.
+To compare hands, each one gets turned into a tuple, e.g. two pair kings and fives with a jack kicker = `(2, 13, 5, 11)`. Then Python can just check which tuple is bigger.
 
-**Hand evaluation** (`evaluator.py`): each 5-card hand gets turned into a tuple like `(category, tiebreakers...)`. For example, two pair, kings and fives with a jack kicker becomes `(2, 13, 5, 11)`, so comparing hands is just comparing tuples. For 7 cards it tries all 21 five-card combos and keeps the best. That isn't the fastest way to do it, but it's easy to check it's right.
+## Standard error
 
-## Why 5,000 trials
+The result is an estimate, so it comes with a standard error:
 
-Each trial gives a share between 0 and 1, so the standard error of the estimate is
+SE = std / √n
 
-    SE = σ / √n,   with σ ≤ 0.5
+Each trial scores between 0 and 1, so the std can't be more than 0.5. With n = 5000 that gives at most 0.5 / √5000 ≈ **0.71 percentage points**. More trials = more accurate, but it's a square root, so 4x the trials only halves the error.
 
-which gives SE ≤ 0.5 / √5000 ≈ 0.71 percentage points in the worst case (a 50/50 spot). In practice it's usually a bit lower, around 0.6pp. 5,000 trials runs in about a second, which felt like a good trade-off. If you need it tighter, use `-n`: quadrupling the trials halves the error.
-
-The script prints the actual SE from the sample, so you can see how sure it is.
-
-## Checking it's right
-
-```
-python test_evaluator.py
-```
-
-This checks hand rankings (wheel straights, kickers, split pots) and a few well-known matchups: AA vs KK should come out around 82%, and AKs vs QQ around 46%.
-
-## Next
-
-- Hand-range opponents (e.g. "top 15%") instead of just random or exact hands
-- A faster evaluator (lookup tables) so it can run way more trials
-- The ML part: training a model to predict equity directly, so it doesn't have to simulate every time
+Quick sanity check: AA vs a random hand should be about 85%, and it gets 85.3% with 20,000 trials.

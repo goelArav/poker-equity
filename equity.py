@@ -1,98 +1,87 @@
-"""
-Monte Carlo equity calculator for Texas Hold'em.
+# Monte Carlo poker equity calculator (Texas Hold'em)
+# usage: python equity.py AhKs            -> vs 1 random hand
+#        python equity.py AhKs 2h7cJd     -> with a board
+#        python equity.py AhKs "" 3       -> vs 3 random hands
 
-Deals out the rest of the board (and any unknown opponent hands) at random
-lots of times and counts how often hero wins. Split pots count as a share,
-e.g. a 2-way chop = 0.5 of a win.
+import sys
+from collections import Counter
+from itertools import combinations
 
-    python equity.py AhKs
-    python equity.py AhKs --vs QdQc
-    python equity.py AhKs --vs QdQc --board 2h7cJd
-    python equity.py 8s8d --opponents 3 -n 20000
-"""
+import numpy as np
 
-import argparse
-import math
-import random
-
-from evaluator import best_hand, full_deck, parse_cards
+RANKS = "23456789TJQKA"
+DECK = [r + s for r in RANKS for s in "cdhs"]
 
 
-def simulate(hero, villains=(), board=(), opponents=1, trials=5000, seed=None):
-    """
-    hero      - our two cards
-    villains  - list of known opponent hands (each a list of 2 cards)
-    board     - 0, 3, 4 or 5 community cards already out
-    opponents - total number of opponents (any not in `villains` get random cards)
-    """
-    rng = random.Random(seed)
-    villains = [list(v) for v in villains]
-    opponents = max(opponents, len(villains))
+def score(five):
+    # turns 5 cards into a tuple, bigger tuple = better hand
+    values = sorted([RANKS.index(c[0]) + 2 for c in five], reverse=True)
+    flush = len(set(c[1] for c in five)) == 1
 
-    used = set(hero) | set(board) | {c for v in villains for c in v}
-    if len(used) != len(hero) + len(board) + 2 * len(villains):
-        raise ValueError("same card appears twice")
-    deck = [c for c in full_deck() if c not in used]
+    # straight check (A2345 counts, ace is low there)
+    if values == [14, 5, 4, 3, 2]:
+        values = [5, 4, 3, 2, 1]
+    straight = len(set(values)) == 5 and values[0] - values[4] == 4
 
-    n_random = opponents - len(villains)
-    to_deal = 5 - len(board) + 2 * n_random
+    # sort by how many of each rank, e.g. full house KKK22 -> [13, 2]
+    counts = Counter(values)
+    ranks = sorted(counts, key=lambda v: (counts[v], v), reverse=True)
+    shape = sorted(counts.values(), reverse=True)
 
-    results = []  # hero's share of the pot in each trial
-    for _ in range(trials):
-        dealt = rng.sample(deck, to_deal)
-
-        runout = list(board) + dealt[:5 - len(board)]
-        rest = dealt[5 - len(board):]
-        opp_hands = villains + [rest[i:i + 2] for i in range(0, 2 * n_random, 2)]
-
-        hero_score = best_hand(hero + runout)
-        opp_scores = [best_hand(h + runout) for h in opp_hands]
-        best_opp = max(opp_scores)
-
-        if hero_score > best_opp:
-            results.append(1.0)
-        elif hero_score == best_opp:
-            # chop with everyone tied for best
-            results.append(1.0 / (1 + opp_scores.count(best_opp)))
-        else:
-            results.append(0.0)
-
-    equity = sum(results) / trials
-    # standard error of the mean of the per-trial shares
-    var = sum((x - equity) ** 2 for x in results) / (trials - 1)
-    se = math.sqrt(var / trials)
-    wins = sum(1 for x in results if x == 1.0)
-    ties = sum(1 for x in results if 0 < x < 1)
-    return {"equity": equity, "se": se, "win": wins / trials, "tie": ties / trials}
+    if straight and flush:   return (8, values[0])
+    if shape == [4, 1]:      return (7, *ranks)
+    if shape == [3, 2]:      return (6, *ranks)
+    if flush:                return (5, *values)
+    if straight:             return (4, values[0])
+    if shape == [3, 1, 1]:   return (3, *ranks)
+    if shape == [2, 2, 1]:   return (2, *ranks)
+    if shape == [2, 1, 1, 1]: return (1, *ranks)
+    return (0, *values)
 
 
-def main():
-    p = argparse.ArgumentParser(description="Monte Carlo poker equity (Texas Hold'em)")
-    p.add_argument("hand", help="your hole cards, e.g. AhKs")
-    p.add_argument("--vs", action="append", default=[], help="a known opponent hand (can repeat)")
-    p.add_argument("--board", default="", help="community cards so far, e.g. 2h7cJd")
-    p.add_argument("--opponents", type=int, default=1, help="number of opponents (default 1)")
-    p.add_argument("-n", "--trials", type=int, default=5000, help="number of simulations (default 5000)")
-    p.add_argument("--seed", type=int, default=None)
-    args = p.parse_args()
+def best_hand(seven):
+    # just try every 5 card combo out of the 7 (21 of them) and keep the best
+    return max(score(c) for c in combinations(seven, 5))
 
-    hero = parse_cards(args.hand)
-    villains = [parse_cards(v) for v in args.vs]
-    board = parse_cards(args.board) if args.board else []
-    if len(hero) != 2 or any(len(v) != 2 for v in villains):
-        p.error("hands need exactly 2 cards")
-    if len(board) not in (0, 3, 4, 5):
-        p.error("board should have 0, 3, 4 or 5 cards")
 
-    r = simulate(hero, villains, board, args.opponents, args.trials, args.seed)
+def equity(hand, board=[], opponents=1, trials=5000):
+    deck = [c for c in DECK if c not in hand + board]
+    results = np.zeros(trials)
 
-    opps = max(args.opponents, len(villains))
-    print(f"{' '.join(hero)} vs {opps} opponent{'s' if opps > 1 else ''}"
-          + (f" ({', '.join(' '.join(v) for v in villains)})" if villains else "")
-          + (f", board {' '.join(board)}" if board else ""))
-    print(f"equity: {100 * r['equity']:.2f}%  (+/- {100 * r['se']:.2f}pp, {args.trials} trials)")
-    print(f"win {100 * r['win']:.1f}%  tie {100 * r['tie']:.1f}%")
+    for i in range(trials):
+        cards = list(np.random.permutation(deck))
+
+        # finish the board, then give each opponent 2 cards
+        full_board = board + cards[:5 - len(board)]
+        cards = cards[5 - len(board):]
+        opp_hands = [cards[2*j : 2*j + 2] for j in range(opponents)]
+
+        me = best_hand(hand + full_board)
+        them = [best_hand(h + full_board) for h in opp_hands]
+
+        if me > max(them):
+            results[i] = 1
+        elif me == max(them):
+            results[i] = 1 / (1 + them.count(me))   # split pot
+        # loss stays 0
+
+    eq = results.mean()
+    se = results.std(ddof=1) / np.sqrt(trials)   # standard error
+    return eq, se
 
 
 if __name__ == "__main__":
-    main()
+    hand = sys.argv[1] if len(sys.argv) > 1 else "AhKs"
+    board = sys.argv[2] if len(sys.argv) > 2 else ""
+    opponents = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+
+    # "AhKs" -> ["Ah", "Ks"]
+    hand = [hand[i:i+2] for i in range(0, len(hand), 2)]
+    board = [board[i:i+2] for i in range(0, len(board), 2)]
+
+    eq, se = equity(hand, board, opponents)
+    print(f"hand: {' '.join(hand)}   board: {' '.join(board) or '-'}   opponents: {opponents}")
+    print(f"equity: {eq*100:.2f}%  +/- {se*100:.2f}pp")
+
+    # worst case SE is at 50% equity: 0.5 / sqrt(5000) = 0.71pp
+    print(f"(max possible SE with 5000 trials: {0.5/np.sqrt(5000)*100:.2f}pp)")
